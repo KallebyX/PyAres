@@ -13,6 +13,7 @@ from ares_datamodel import ares_struct_pb2
 from ..Utils import ares_value_utils
 from ..Utils import ares_data_type_utils
 from ..Utils import ares_struct_utils
+from ..Utils import ares_objective_status_utils
 from ..Utils import ares_plan_status_code_utils
 from ..Utils import plan_response_utils
 from ..Utils.ares_service_base import AresServiceWrapperBase, AresBaseService
@@ -125,8 +126,13 @@ class AresPlannerServiceWrapper(AresServiceWrapperBase, planner_service_grpc.Are
             #Handle errors from user's logic
             context.set_code(grpc.StatusCode.INTERNAL)
             context.set_details(f"Error in custom planning logic: {e}")
-            response_proto.error_string = f"{e}"
-            response_proto.planning_outcome = ares_outcome_enum_pb2.FAILURE
+            # PlanningResponse no longer carries top-level planning_outcome /
+            # error_string fields (reserved in ares-datamodel); report the
+            # failure on a Plan instead, where those fields now live.
+            response_proto.plans.append(plan_pb2.Plan(
+                planning_outcome=ares_outcome_enum_pb2.FAILURE,
+                error_string=f"{e}",
+            ))
             return response_proto
         
         # This is the depricated response, and should be treated as a single plan. Maybe mention this response is depricated?
@@ -142,13 +148,21 @@ class AresPlannerServiceWrapper(AresServiceWrapperBase, planner_service_grpc.Are
             
             python_plan = Plan(planned_parameters, python_response.outcome, python_response.error_string, python_response.objective_status)
             response_proto.plans.append(plan_response_utils.python_plan_to_proto_plan(python_plan))
+            response_proto.objective_status = ares_objective_status_utils.python_ares_outcome_to_proto_ares_outcome(
+                python_response.objective_status
+            )
 
         elif isinstance(python_response, List) and all(isinstance(item, Plan) for item in python_response):
             response_proto.plans.extend(plan_response_utils.python_plan_to_proto_plan(p) for p in python_response)
+            response_proto.objective_status = ares_objective_status_utils.python_ares_outcome_to_proto_ares_outcome(
+                plan_response_utils.aggregate_objective_status(python_response)
+            )
 
         else:
-            response_proto.error_string = "The returned response from the user planning method was not valid, users must return either a list of plans or a plan response."
-            response_proto.planning_outcome = ares_outcome_enum_pb2.FAILURE
+            response_proto.plans.append(plan_pb2.Plan(
+                planning_outcome=ares_outcome_enum_pb2.FAILURE,
+                error_string="The returned response from the user planning method was not valid, users must return either a list of plans or a plan response.",
+            ))
         
         print("Sending Plan Response.....")
         return response_proto

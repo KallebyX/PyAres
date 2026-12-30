@@ -63,16 +63,24 @@ class PlannerTestClient:
             response: plan_pb2.PlanningResponse = self.stub.Plan(proto_request)
             end_time = time.perf_counter()
 
-            if response.planning_outcome == ares_outcome_enum_pb2.SUCCESS:
+            # Outcome and error live on each Plan; objective_status is the
+            # only top-level status on PlanningResponse.
+            first_plan = response.plans[0] if len(response.plans) > 0 else None
+            planning_outcome = first_plan.planning_outcome if first_plan is not None else ares_outcome_enum_pb2.UNSPECIFIED_OUTCOME
+            error_string = first_plan.error_string if first_plan is not None else "Planner returned no plans."
+
+            if planning_outcome == ares_outcome_enum_pb2.SUCCESS:
                  print(f"Planning Successful!")
 
-            elif response.planning_outcome == ares_outcome_enum_pb2.WARNING:
+            elif planning_outcome == ares_outcome_enum_pb2.WARNING:
                 print("Planning was successful, but planner emitted a warning.")
-                print(f"#### WARNING: {response.error_string} #####")
+                print(f"#### WARNING: {error_string} #####")
 
             else:
-                 print(f"Planning Failed (Outcome: {response.planning_outcome})")
-                 print(f"Error: {response.error_string}")
+                 print(f"Planning Failed (Outcome: {planning_outcome})")
+                 print(f"Error: {error_string}")
+
+            print(f"Objective Status: {plan_pb2.ObjectiveStatus.Name(response.objective_status)}")
 
             elapsed_time = end_time - start_time
             print(f"Planning request was completed in: {elapsed_time:.4f} seconds")
@@ -81,6 +89,6 @@ class PlannerTestClient:
         
         except grpc.RpcError as e:
             print(f"RPC Failed: {e.code()} - {e.details()}")
-            return PlanResponse([], [], error_string="GRPC FAILURE", planning_outcome=Outcome.FAILURE)
+            return PlanResponse([], [], error_string="GRPC FAILURE", outcome=Outcome.FAILURE)
 
 

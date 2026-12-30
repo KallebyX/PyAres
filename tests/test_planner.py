@@ -1,8 +1,9 @@
 import unittest
-from PyAres import AresPlannerService, AresDataType, PlanRequest, PlanResponse, ParameterHistoryItem
+from PyAres import AresPlannerService, AresDataType, ObjectiveStatus, Outcome, Plan, PlanRequest, PlanResponse, ParameterHistoryItem, PlannedParameter
 from ares_datamodel.planning import plan_pb2
 from ares_datamodel import ares_data_type_pb2
-from PyAres.Utils import ares_value_utils, ares_struct_utils
+from ares_datamodel import ares_outcome_enum_pb2
+from PyAres.Utils import ares_value_utils, ares_struct_utils, plan_response_utils
 from .mock_grpc_context import MockGrpcContext
 
 class TestAresPlannerService(unittest.TestCase):
@@ -101,6 +102,79 @@ class TestAresPlannerService(unittest.TestCase):
     self.assertIsInstance(response, plan_pb2.PlanningResponse)
     self.assertEqual(parameter_names, ["test_param"])
     self.assertEqual(parameter_values, [1.0])
+
+
+  def test_objective_status_serialized_from_plan_list(self):
+    """A Plan reporting OBJECTIVE_ACHIEVED must reach PlanningResponse."""
+    def converging_plan(request: PlanRequest) -> list[Plan]:
+      return [Plan(
+        planned_parameters=[PlannedParameter("x", 1.0)],
+        outcome=Outcome.SUCCESS,
+        objective_status=ObjectiveStatus.OBJECTIVE_ACHIEVED,
+      )]
+
+    self.service = AresPlannerService(converging_plan, self.planner_name, self.planner_desc, self.planner_version, port=0)
+    response = self.service._service_wrapper.Plan(plan_pb2.PlanningRequest(batch_size=1), MockGrpcContext())
+
+    self.assertEqual(response.objective_status, plan_pb2.OBJECTIVE_ACHIEVED)
+    self.assertEqual(response.plans[0].planning_outcome, ares_outcome_enum_pb2.SUCCESS)
+
+  def test_objective_status_serialized_from_plan_response(self):
+    """The deprecated PlanResponse path must serialize objective_status too."""
+    def converging_plan(request: PlanRequest) -> PlanResponse:
+      return PlanResponse(
+        parameter_names=["x"],
+        parameter_values=[1.0],
+        objective_status=ObjectiveStatus.OBJECTIVE_ACHIEVED,
+      )
+
+    self.service = AresPlannerService(converging_plan, self.planner_name, self.planner_desc, self.planner_version, port=0)
+    response = self.service._service_wrapper.Plan(plan_pb2.PlanningRequest(batch_size=1), MockGrpcContext())
+
+    self.assertEqual(response.objective_status, plan_pb2.OBJECTIVE_ACHIEVED)
+
+  def test_objective_status_aggregated_across_batch(self):
+    """A terminal status from any plan in the batch wins."""
+    def batch_plan(request: PlanRequest) -> list[Plan]:
+      return [
+        Plan([PlannedParameter("x", 1.0)], Outcome.SUCCESS, objective_status=ObjectiveStatus.OBJECTIVE_UNACHIEVED),
+        Plan([PlannedParameter("x", 2.0)], Outcome.SUCCESS, objective_status=ObjectiveStatus.OBJECTIVE_ACHIEVED),
+      ]
+
+    self.service = AresPlannerService(batch_plan, self.planner_name, self.planner_desc, self.planner_version, port=0)
+    response = self.service._service_wrapper.Plan(plan_pb2.PlanningRequest(batch_size=2), MockGrpcContext())
+
+    self.assertEqual(len(response.plans), 2)
+    self.assertEqual(response.objective_status, plan_pb2.OBJECTIVE_ACHIEVED)
+
+  def test_proto_plan_response_to_python_round_trip(self):
+    """The client-side conversion must read plans and objective_status."""
+    proto_response = plan_pb2.PlanningResponse(objective_status=plan_pb2.OBJECTIVE_ACHIEVED)
+    proto_plan = proto_response.plans.add()
+    proto_plan.planning_outcome = ares_outcome_enum_pb2.SUCCESS
+    planned_parameter = proto_plan.planned_parameters.add()
+    planned_parameter.parameter_name = "x"
+    planned_parameter.parameter_value.number_value = 1.0
+
+    python_response = plan_response_utils.proto_plan_response_to_python(proto_response)
+
+    self.assertEqual(python_response.parameter_names, ["x"])
+    self.assertEqual(python_response.parameter_values, [1.0])
+    self.assertEqual(python_response.outcome, Outcome.SUCCESS)
+    self.assertEqual(python_response.objective_status, ObjectiveStatus.OBJECTIVE_ACHIEVED)
+
+  def test_failing_plan_reports_failure_on_plan(self):
+    """Exceptions are reported on a Plan, not on removed top-level fields."""
+    def failing_plan(request: PlanRequest) -> PlanResponse:
+      raise ValueError("Something went wrong in the user calculation!")
+
+    self.service = AresPlannerService(failing_plan, self.planner_name, self.planner_desc, self.planner_version, port=0)
+    mock_context = MockGrpcContext()
+    response = self.service._service_wrapper.Plan(plan_pb2.PlanningRequest(), mock_context)
+
+    self.assertIsNotNone(mock_context._code)
+    self.assertEqual(len(response.plans), 1)
+    self.assertIn("Something went wrong", response.plans[0].error_string)
 
 
   def test_error_handling(self):
